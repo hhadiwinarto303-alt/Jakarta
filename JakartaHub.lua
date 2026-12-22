@@ -1,157 +1,245 @@
--- JAKARTAHUB v1.0
--- Bos Kos-Kosan | Auto Gift Collector
--- Delta Executor Android
+-- JAKARTAHUB v1.2 | Bos Kos-Kosan
+-- Auto Gift Farm prototype for Delta Executor
+-- Uses client-side PathfindingService; no anti-ban/bypass features.
+-- First collect one valid gift normally, then tap one of its visible parts
+-- with SAMPLE mode enabled to record its size.
 
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
+local PathfindingService = game:GetService("PathfindingService")
+local UserInputService = game:GetService("UserInputService")
+
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
 
-local enabled = false
-local selecting = false
-local sampleSize = nil
-local scanDelay = 1.5
-local sizeTolerance = 0.01
+local CFG = {
+    ScanInterval = 2,
+    ReachDistance = 4,
+    SizeTolerance = 0.01,
+    BlockedCooldown = 8,
+    AgentRadius = 2,
+    AgentHeight = 5,
+    AgentCanJump = true,
+    WaypointSpacing = 4,
+}
+
+local running, sampling = false, false
+local sampleSize
+local blockedTargets = {}
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "JakartaHub"
 gui.ResetOnSpawn = false
-gui.Parent = game:GetService("CoreGui")
+gui.Parent = player:WaitForChild("PlayerGui")
 
-local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 260, 0, 235)
-main.Position = UDim2.new(0.5, -130, 0.4, 0)
-main.BackgroundColor3 = Color3.fromRGB(22, 22, 30)
-main.BorderSizePixel = 0
-main.Active = true
-main.Draggable = true
-main.Parent = gui
+local panel = Instance.new("Frame")
+panel.Size = UDim2.fromOffset(270, 245)
+panel.Position = UDim2.new(0.5, -135, 0.35, 0)
+panel.BackgroundColor3 = Color3.fromRGB(23, 24, 32)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Draggable = true
+panel.Parent = gui
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 12)
 
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 12)
-corner.Parent = main
-
-local function makeLabel(text, y, height)
-    local obj = Instance.new("TextLabel")
-    obj.Size = UDim2.new(1, -20, 0, height)
-    obj.Position = UDim2.new(0, 10, 0, y)
-    obj.BackgroundTransparency = 1
-    obj.Text = text
-    obj.TextColor3 = Color3.new(1, 1, 1)
-    obj.TextSize = 14
-    obj.Font = Enum.Font.GothamBold
-    obj.Parent = main
-    return obj
+local function makeLabel(text, y, h, size)
+    local x = Instance.new("TextLabel")
+    x.Size = UDim2.new(1, -20, 0, h)
+    x.Position = UDim2.fromOffset(10, y)
+    x.BackgroundTransparency = 1
+    x.Text = text
+    x.TextColor3 = Color3.fromRGB(240, 240, 245)
+    x.TextSize = size or 12
+    x.Font = Enum.Font.GothamSemibold
+    x.TextWrapped = true
+    x.Parent = panel
+    return x
 end
 
-local function makeButton(text, y, callback)
+local function makeButton(text, y, fn)
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, -24, 0, 35)
-    b.Position = UDim2.new(0, 12, 0, y)
-    b.BackgroundColor3 = Color3.fromRGB(48, 48, 65)
+    b.Size = UDim2.new(1, -24, 0, 36)
+    b.Position = UDim2.fromOffset(12, y)
+    b.BackgroundColor3 = Color3.fromRGB(55, 58, 76)
     b.TextColor3 = Color3.new(1, 1, 1)
     b.Text = text
     b.TextSize = 13
     b.Font = Enum.Font.GothamBold
-    b.Parent = main
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 7)
-    c.Parent = b
-    b.MouseButton1Click:Connect(callback)
+    b.Parent = panel
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    b.MouseButton1Click:Connect(fn)
     return b
 end
 
-makeLabel("JAKARTAHUB", 8, 28)
-makeLabel("BOS KOS-KOSAN | AUTO GIFT", 34, 20)
-local status = makeLabel("Status: Belum ada sampel", 60, 22)
-status.TextColor3 = Color3.fromRGB(255, 210, 90)
+makeLabel("JAKARTAHUB v1.2", 8, 28, 19)
+makeLabel("BOS KOS-KOSAN | SMART GIFT FARM", 36, 20, 10)
+local status = makeLabel("Status: ambil satu kado valid dahulu", 61, 34, 12)
+status.TextColor3 = Color3.fromRGB(255, 210, 100)
 
-makeButton("1. SET SAMPLE", 88, function()
-    selecting = true
-    status.Text = "Tap satu kado yang bisa diambil!"
-    status.TextColor3 = Color3.fromRGB(255, 220, 80)
+makeButton("1. SAMPLE GIFT (TAP KADO)", 104, function()
+    sampling = true
+    status.Text = "Tap satu bagian dari kado yang bisa dikumpulkan."
 end)
 
 local startButton
-startButton = makeButton("2. START AUTO COLLECT", 130, function()
+startButton = makeButton("2. START AUTO FARM", 147, function()
     if not sampleSize then
-        status.Text = "Pilih sampel kado dahulu!"
+        status.Text = "Sampel belum tersimpan. Tap SAMPLE GIFT dahulu."
         return
     end
-    enabled = not enabled
-    startButton.Text = enabled and "STOP AUTO COLLECT" or "2. START AUTO COLLECT"
-    status.Text = enabled and "Status: SCANNING" or "Status: STOPPED"
+    running = not running
+    startButton.Text = running and "STOP AUTO FARM" or "2. START AUTO FARM"
+    status.Text = running and "Mencari kado..." or "Berhenti."
 end)
 
-makeButton("CLOSE GUI", 172, function()
-    enabled = false
+makeButton("CLOSE", 190, function()
+    running = false
     gui:Destroy()
 end)
-makeLabel("JakartaHub v1.0 | DIZX", 207, 20)
+makeLabel("Pathfinding • Skip target buntu • Scan respawn", 224, 18, 9)
 
-UIS.InputBegan:Connect(function(input, processed)
-    if not selecting or processed then return end
-    if input.UserInputType == Enum.UserInputType.Touch
-    or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        local ray = camera:ViewportPointToRay(input.Position.X, input.Position.Y)
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = {player.Character}
-        local result = workspace:Raycast(ray.Origin, ray.Direction * 500, params)
-        if result and result.Instance:IsA("BasePart") then
-            sampleSize = result.Instance.Size
-            selecting = false
-            status.Text = "Sample tersimpan: " .. tostring(sampleSize)
-            status.TextColor3 = Color3.fromRGB(80, 255, 130)
-        end
+local function characterParts()
+    local char = player.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if hum and root then return char, hum, root end
+end
+
+local function getTappedPart(input)
+    local ray = camera:ViewportPointToRay(input.Position.X, input.Position.Y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local char = player.Character
+    params.FilterDescendantsInstances = char and {char} or {}
+    local hit = workspace:Raycast(ray.Origin, ray.Direction * 500, params)
+    return hit and hit.Instance
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if not sampling or processed then return end
+    if input.UserInputType ~= Enum.UserInputType.Touch
+        and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+
+    local part = getTappedPart(input)
+    if part and part:IsA("BasePart") then
+        sampleSize = part.Size
+        sampling = false
+        status.Text = string.format("Sampel: %.2f × %.2f × %.2f",
+            sampleSize.X, sampleSize.Y, sampleSize.Z)
+        status.TextColor3 = Color3.fromRGB(100, 240, 140)
+    else
+        status.Text = "Bagian kado tidak terbaca. Coba tap lagi."
     end
 end)
 
-local function sameSize(part)
-    if not sampleSize then return false end
-    return math.abs(part.Size.X - sampleSize.X) <= sizeTolerance
-       and math.abs(part.Size.Y - sampleSize.Y) <= sizeTolerance
-       and math.abs(part.Size.Z - sampleSize.Z) <= sizeTolerance
+local function matches(part)
+    return sampleSize
+        and math.abs(part.Size.X - sampleSize.X) <= CFG.SizeTolerance
+        and math.abs(part.Size.Y - sampleSize.Y) <= CFG.SizeTolerance
+        and math.abs(part.Size.Z - sampleSize.Z) <= CFG.SizeTolerance
 end
 
-local function findGift()
-    local char = player.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return nil end
-    local nearest, distance = nil, math.huge
+local function findNearest()
+    local char, _, root = characterParts()
+    if not root then return end
+
+    local best, bestDist
+    local now = os.clock()
+
     for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("BasePart") and obj ~= hrp and obj.Parent
-        and obj.CanTouch and sameSize(obj) then
-            local d = (obj.Position - hrp.Position).Magnitude
-            if d < distance and d > 3 then
-                nearest, distance = obj, d
+        if obj:IsA("BasePart") and obj.Parent
+            and not obj:IsDescendantOf(char)
+            and matches(obj)
+            and (not blockedTargets[obj] or blockedTargets[obj] <= now) then
+
+            local d = (obj.Position - root.Position).Magnitude
+            if d > CFG.ReachDistance and (not bestDist or d < bestDist) then
+                best, bestDist = obj, d
             end
         end
     end
-    return nearest
+    return best
+end
+
+local function followPath(target)
+    local char, hum, root = characterParts()
+    if not char or not target or not target.Parent then
+        return false, "Target tidak tersedia"
+    end
+
+    local path = PathfindingService:CreatePath({
+        AgentRadius = CFG.AgentRadius,
+        AgentHeight = CFG.AgentHeight,
+        AgentCanJump = CFG.AgentCanJump,
+        WaypointSpacing = CFG.WaypointSpacing,
+    })
+
+    local ok, err = pcall(function()
+        path:ComputeAsync(root.Position, target.Position)
+    end)
+    if not ok or path.Status ~= Enum.PathStatus.Success then
+        return false, "Jalur tidak ditemukan"
+    end
+
+    local waypoints = path:GetWaypoints()
+    local blockedAhead = false
+    local connection = path.Blocked:Connect(function(index)
+        if index >= 1 then blockedAhead = true end
+    end)
+
+    for _, waypoint in ipairs(waypoints) do
+        if not running or not target.Parent or blockedAhead then
+            connection:Disconnect()
+            return false, "Jalur terhalang/dibatalkan"
+        end
+        if waypoint.Action == Enum.PathWaypointAction.Jump then
+            hum.Jump = true
+        end
+
+        hum:MoveTo(waypoint.Position)
+        local reached = false
+        local done = false
+        local moveConnection = hum.MoveToFinished:Connect(function(result)
+            reached, done = result, true
+        end)
+
+        local started = os.clock()
+        while running and not done and os.clock() - started < 5 do
+            task.wait(0.1)
+        end
+        moveConnection:Disconnect()
+
+        if not reached then
+            connection:Disconnect()
+            return false, "Waypoint gagal dicapai"
+        end
+        if (root.Position - target.Position).Magnitude <= CFG.ReachDistance then
+            connection:Disconnect()
+            return true
+        end
+    end
+
+    connection:Disconnect()
+    return (root.Position - target.Position).Magnitude <= CFG.ReachDistance,
+        "Tidak mencapai kado"
 end
 
 task.spawn(function()
-    while task.wait(scanDelay) do
-        if enabled then
-            local char = player.Character
-            local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if humanoid and hrp then
-                local gift = findGift()
-                if gift then
-                    status.Text = "Menuju kado..."
-                    humanoid:MoveTo(gift.Position)
-                    local timeout = 0
-                    repeat
-                        task.wait(0.25)
-                        timeout += 0.25
-                    until not enabled or not gift.Parent
-                       or (hrp.Position - gift.Position).Magnitude < 4
-                       or timeout >= 12
-                    if enabled then status.Text = "Memeriksa kado berikutnya..." end
+    while gui.Parent do
+        task.wait(CFG.ScanInterval)
+        if running then
+            local target = findNearest()
+            if not target then
+                status.Text = "Tidak ada kado cocok; menunggu respawn..."
+            else
+                status.Text = "Mencoba jalur ke kado..."
+                local reached, reason = followPath(target)
+                if reached then
+                    status.Text = "Dekat kado; menunggu game mendaftarkan sentuhan..."
+                    task.wait(1)
                 else
-                    status.Text = "Mencari kado respawn..."
+                    blockedTargets[target] = os.clock() + CFG.BlockedCooldown
+                    status.Text = "Lewati target: " .. tostring(reason)
                 end
             end
         end
